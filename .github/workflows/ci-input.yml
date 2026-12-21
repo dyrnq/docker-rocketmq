@@ -8,7 +8,7 @@ on:
       version:
         description: 'version to build'
         required: true
-        default: '5.3.2'
+        default: '5.5.1'
 
 jobs:
   build:
