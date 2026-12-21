@@ -1,8 +1,14 @@
-name: ci-v4.x
+name: build-input
+run-name: "Build Version: ${{ inputs.version }}"
 
 on:
   #push:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'version to build'
+        required: true
+        default: '5.5.1'
 
 jobs:
   build:
@@ -14,17 +20,16 @@ jobs:
           - "dyrnq/openjdk8:jdk8u512-b09-debian"
           - "eclipse-temurin:8u512-b09-jdk-noble"
           - "eclipse-temurin:21.0.13_9-jdk-noble"
-          vers:
-          - "4.9.8"
-          - "4.9.7"
-          - "4.9.6"
-          - "4.9.5"
-          - "4.9.4"
-          - "4.9.3"
-          - "4.9.2"
-          - "4.9.1"
-          - "4.9.0"
-          - "4.8.0"
+          # vers:
+          # - "5.0.0"
+          # - "5.1.0"
+          # - "5.1.1"
+          # - "5.1.2"
+          # - "5.1.3"
+          # - "5.1.4"
+          # - "5.2.0"
+          # - "5.3.0"
+          # - "5.3.1"
     steps:
       -
         name: Checkout
@@ -49,7 +54,8 @@ jobs:
           echo "$BUILDER_NODES" | jq -r '(.[]?) | "  - name=\(.name) endpoint=\(.endpoint // "n/a") status=\(.status // "n/a") platforms=\(.platforms // "n/a") flags=\(."buildkitd-flags" // "n/a")"'
       - name: Build dockerfile (without push)
         run: |
-          ./buildx.sh --push false --repo ${{ secrets.DOCKER_USERNAME }} --base ${{ matrix.base_img }} --version ${{ matrix.vers }}
+          ver="${{ github.event.inputs.version }}"
+          ./buildx.sh --push false --repo ${{ secrets.DOCKER_USERNAME }} --base ${{ matrix.base_img }} --version "${ver}"
 
       -
         name: Login to DockerHub
@@ -60,4 +66,5 @@ jobs:
 
       - name: Build dockerfile (with push)
         run: |
-          ./buildx.sh --push true --repo ${{ secrets.DOCKER_USERNAME }} --base ${{ matrix.base_img }} --version ${{ matrix.vers }}
+          ver="${{ github.event.inputs.version }}"
+          ./buildx.sh --push true --repo ${{ secrets.DOCKER_USERNAME }} --base ${{ matrix.base_img }} --version "${ver}"

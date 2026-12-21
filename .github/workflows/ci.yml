@@ -7,6 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
         fail-fast: false
         matrix:
@@ -15,6 +16,16 @@ jobs:
           - "eclipse-temurin:8u512-b09-jdk-noble"
           - "eclipse-temurin:21.0.13_9-jdk-noble"
           vers:
+          - "4.8.0"
+          - "4.9.0"
+          - "4.9.1"
+          - "4.9.2"
+          - "4.9.3"
+          - "4.9.4"
+          - "4.9.5"
+          - "4.9.6"
+          - "4.9.7"
+          - "4.9.8"
           - "5.0.0"
           - "5.1.0"
           - "5.1.1"
@@ -35,10 +46,6 @@ jobs:
         name: Checkout
         uses: actions/checkout@v7
       -
-        name: Set up QEMU
-        id: qemu
-        uses: docker/setup-qemu-action@v4
-      -
         name: Set up Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@v4
@@ -52,17 +59,11 @@ jobs:
           echo "Platforms: ${{ steps.buildx.outputs.platforms }}"
           echo "Nodes:"
           echo "$BUILDER_NODES" | jq -r '(.[]?) | "  - name=\(.name) endpoint=\(.endpoint // "n/a") status=\(.status // "n/a") platforms=\(.platforms // "n/a") flags=\(."buildkitd-flags" // "n/a")"'
-      - name: Build dockerfile (without push)
-        run: |
-          ./buildx.sh --push false --repo ${{ secrets.DOCKER_USERNAME }} --base ${{ matrix.base_img }} --version ${{ matrix.vers }}
-
       -
-        name: Login to DockerHub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Build dockerfile (with push)
+        name: Build dockerfile (without push)
         run: |
-          ./buildx.sh --push true --repo ${{ secrets.DOCKER_USERNAME }} --base ${{ matrix.base_img }} --version ${{ matrix.vers }}
+          ./buildx.sh --load --repo e2e --base ${{ matrix.base_img }} --version ${{ matrix.vers }} --platforms linux/amd64 --tag "rocketmq-e2e:${{ matrix.vers }}"
+      -
+        name: E2E test (1 name server + 1 broker + client)
+        run: |
+          ./e2e.sh "rocketmq-e2e:${{ matrix.vers }}" "${{ matrix.vers }}"
