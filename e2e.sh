@@ -60,14 +60,19 @@ show_log() {
 # client says where it is stuck
 dump_stack() {
     local name="$1" pid
-    pid="$(docker exec "${name}" sh -c 'for f in /proc/[0-9]*/cmdline; do if tr "\0" " " < "$f" 2>/dev/null | grep -q "rocketmq.tools.command"; then echo "${f#/proc/}" | cut -d/ -f1; break; fi; done' 2>/dev/null | head -1 || true)"
+    # the client is started by a shell script, so the jvm has to be looked for
+    # and not the shell that runs it
+    pid="$(docker exec "${name}" sh -c 'for f in /proc/[0-9]*/cmdline; do c=$(tr "\0" " " < "$f" 2>/dev/null); case "$c" in *java*rocketmq.tools.command*) echo "${f#/proc/}" | cut -d/ -f1; break;; esac; done' 2>/dev/null | head -1 || true)"
+    echo "[e2e] ----- the threads of ${name} -----" >&2
     if [ -n "${pid}" ]; then
-        echo "[e2e] ----- the threads of ${name} -----" >&2
         docker exec "${name}" jstack "${pid}" 2>&1 | tr -d '\0' >&2 || true
     else
         echo "[e2e] ----- no client process found in ${name} -----" >&2
-        docker exec "${name}" ps aux >&2 2>&1 || true
     fi
+    echo "[e2e] ----- the processes of ${name} -----" >&2
+    docker exec "${name}" ps aux >&2 2>&1 || true
+    echo "[e2e] ----- the log of the client of ${name} -----" >&2
+    docker exec "${name}" sh -c 'tail -n 30 /home/rocketmq/logs/rocketmqlogs/*.log 2>/dev/null' >&2 2>&1 || true
 }
 
 # run the mqadmin client from the image under test
