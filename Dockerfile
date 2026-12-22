@@ -138,6 +138,13 @@ RUN set -eux; \
 			sed -i -e 's@^export CLASSPATH=\.:${BASE_DIR}/conf:${CLASSPATH}$@export CLASSPATH=.:${BASE_DIR}/conf:${BASE_DIR}/lib/*:${CLASSPATH}@' \
 				-e '/-Djava\.ext\.dirs=/d' ${ROCKETMQ_HOME}/bin/$script; \
 		done; \
+		# the netty of the 4.8.0 release looks into the jdk without asking
+		# first, which java 16 and later refuse
+		if ls ${ROCKETMQ_HOME}/lib/netty-all-4.0.*.jar > /dev/null 2>&1; then \
+			for script in runserver.sh runbroker.sh tools.sh; do \
+				sed -i 's@^JAVA_OPT="${JAVA_OPT} -cp ${CLASSPATH}"@JAVA_OPT="${JAVA_OPT} --add-opens java.base/java.nio=ALL-UNNAMED"\nJAVA_OPT="${JAVA_OPT} -cp ${CLASSPATH}"@' ${ROCKETMQ_HOME}/bin/$script; \
+			done; \
+		fi; \
 	fi; \
 	sed -i '/-server -Xms/d' ${ROCKETMQ_HOME}/bin/runserver.sh; \
 	sed -i "s@\$JAVA \${JAVA_OPT}@exec \$JAVA \${JAVA_OPT}@g" ${ROCKETMQ_HOME}/bin/runserver.sh; \
