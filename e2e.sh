@@ -49,14 +49,33 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# the threads of a container that does not end on its own, so that a stuck
+# client says where it is stuck
+dump_stack() {
+    local name="$1" pid
+    pid="$(docker exec "${name}" sh -c 'for f in /proc/[0-9]*/cmdline; do if tr "\0" " " < "$f" 2>/dev/null | grep -q "rocketmq.tools.command"; then echo "${f#/proc/}" | cut -d/ -f1; break; fi; done' 2>/dev/null | head -1)"
+    if [ -n "${pid}" ]; then
+        echo "[e2e] ----- the threads of ${name} -----" >&2
+        docker exec "${name}" jstack "${pid}" >&2 2>&1 || true
+    fi
+}
+
 # run the mqadmin client from the image under test
+# the output goes into a file and not into a pipe, because a client that hangs
+# would keep the pipe open and the wait would never end
 admin() {
-    # the output goes into a file and not into a pipe, because a client that
-    # hangs would keep the pipe open and the wait would never end
-    local out
+    local out name cli killer
     out="$(mktemp)"
-    timeout --kill-after=15 180 docker run --rm --label "e2e=${ID}" --network "${NET}" \
-        -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" "${IMAGE}" mqadmin "$@" > "${out}" 2>&1 || true
+    name="rmq-e2e-admin-${ID}-${RANDOM}"
+    docker run --rm --name "${name}" --label "e2e=${ID}" --network "${NET}" \
+        -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" "${IMAGE}" mqadmin "$@" > "${out}" 2>&1 &
+    cli=$!
+    # the client gets a minute to end on its own, and it is looked at and
+    # stopped when it does not
+    ( sleep 60; dump_stack "${name}"; docker kill "${name}" > /dev/null 2>&1 ) &
+    killer=$!
+    wait "${cli}" 2>/dev/null || true
+    kill "${killer}" 2>/dev/null || true
     cat "${out}"
     rm -f "${out}"
 }
