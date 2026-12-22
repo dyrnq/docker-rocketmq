@@ -1,4 +1,4 @@
-name: build-input
+name: docker
 run-name: "Build Version: ${{ inputs.version }}"
 
 on:
