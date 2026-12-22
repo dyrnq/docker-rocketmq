@@ -49,34 +49,51 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# the last words of a container, so that the start up can be watched
+show_log() {
+    local name="$1" lines="${2:-30}"
+    echo "[e2e] ----- the log of ${name} -----"
+    docker logs --tail "${lines}" "${name}" 2>&1 || true
+}
+
 # the threads of a container that does not end on its own, so that a stuck
 # client says where it is stuck
 dump_stack() {
     local name="$1" pid
-    pid="$(docker exec "${name}" sh -c 'for f in /proc/[0-9]*/cmdline; do if tr "\0" " " < "$f" 2>/dev/null | grep -q "rocketmq.tools.command"; then echo "${f#/proc/}" | cut -d/ -f1; break; fi; done' 2>/dev/null | head -1)"
+    pid="$(docker exec "${name}" sh -c 'for f in /proc/[0-9]*/cmdline; do if tr "\0" " " < "$f" 2>/dev/null | grep -q "rocketmq.tools.command"; then echo "${f#/proc/}" | cut -d/ -f1; break; fi; done' 2>/dev/null | head -1 || true)"
     if [ -n "${pid}" ]; then
         echo "[e2e] ----- the threads of ${name} -----" >&2
         docker exec "${name}" jstack "${pid}" >&2 2>&1 || true
+    else
+        echo "[e2e] ----- no client process found in ${name} -----" >&2
+        docker exec "${name}" ps aux >&2 2>&1 || true
     fi
 }
 
 # run the mqadmin client from the image under test
-# the output goes into a file and not into a pipe, because a client that hangs
-# would keep the pipe open and the wait would never end
+# the client runs detached and is waited for, because a client that hangs
+# would keep the pipe of a command substitution open and the wait would never
+# end
 admin() {
-    local out name cli killer
+    local out name cid rc
     out="$(mktemp)"
     name="rmq-e2e-admin-${ID}-${RANDOM}"
-    docker run --rm --name "${name}" --label "e2e=${ID}" --network "${NET}" \
-        -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" "${IMAGE}" mqadmin "$@" > "${out}" 2>&1 &
-    cli=$!
+    cid="$(docker run -d --name "${name}" --label "e2e=${ID}" --network "${NET}" \
+        -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" "${IMAGE}" mqadmin "$@")"
     # the client gets a minute to end on its own, and it is looked at and
     # stopped when it does not
-    ( sleep 60; dump_stack "${name}"; docker kill "${name}" > /dev/null 2>&1 ) &
-    killer=$!
-    wait "${cli}" 2>/dev/null || true
-    kill "${killer}" 2>/dev/null || true
-    cat "${out}"
+    rc=0
+    timeout 60 docker wait "${cid}" > /dev/null 2>&1 || rc=$?
+    if [ "${rc}" -eq 124 ]; then
+        echo "[e2e] the client did not end within 60s" >&2
+        dump_stack "${name}"
+        docker kill "${name}" > /dev/null 2>&1 || true
+        sleep 3
+    fi
+    docker logs "${name}" > "${out}" 2>&1 || true
+    docker rm -f "${name}" > /dev/null 2>&1 || true
+    # the output of a client that was stopped can hold a null byte
+    tr -d '\0' < "${out}"
     rm -f "${out}"
 }
 
@@ -142,6 +159,7 @@ if [ "${started}" -ne 1 ]; then
     fail "the name server did not answer within 180s"
 fi
 log "name server is ready"
+show_log "${NAMESRV_C}" 20
 
 
 log "starting the broker"
@@ -173,6 +191,7 @@ if [ "${registered}" -ne 1 ]; then
     fail "the broker did not register itself within 240s"
 fi
 log "broker is ready"
+show_log "${BROKER_C}" 30
 
 if [ -n "${VERSION}" ]; then
     # the broker reports its version as V5_5_1
