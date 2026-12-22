@@ -124,6 +124,10 @@ RUN set -eux; \
 	chown -R rocketmq:rocketmq ${ROCKETMQ_HOME}; \
 	chown -R rocketmq:rocketmq /home/rocketmq
 
+# the class that replaces the thread factory of the housekeeping service of the
+# producer of the old releases
+COPY patch/ /tmp/patch/
+
 RUN set -eux; \
 	JAVA_BIN="$(command -v java || true)"; \
 	if [ -z "${JAVA_BIN}" ] && [ -n "${JAVA_HOME:-}" ]; then JAVA_BIN="${JAVA_HOME}/bin/java"; fi; \
@@ -155,7 +159,24 @@ RUN set -eux; \
 	sed -i "s@sh \${ROCKETMQ_HOME}@exec \${ROCKETMQ_HOME}@g" ${ROCKETMQ_HOME}/bin/mqbroker; \
 	sed -i "s@sh \${ROCKETMQ_HOME}@exec \${ROCKETMQ_HOME}@g" ${ROCKETMQ_HOME}/bin/mqnamesrv; \
 	if [ -f ${ROCKETMQ_HOME}/bin/mqproxy ]; then sed -i "s@sh \${ROCKETMQ_HOME}@exec \${ROCKETMQ_HOME}@g" ${ROCKETMQ_HOME}/bin/mqproxy; fi; \
-	if [ -f ${ROCKETMQ_HOME}/bin/mqcontroller ]; then sed -i "s@sh \${ROCKETMQ_HOME}@exec \${ROCKETMQ_HOME}@g" ${ROCKETMQ_HOME}/bin/mqcontroller; fi;
+	if [ -f ${ROCKETMQ_HOME}/bin/mqcontroller ]; then sed -i "s@sh \${ROCKETMQ_HOME}@exec \${ROCKETMQ_HOME}@g" ${ROCKETMQ_HOME}/bin/mqcontroller; fi; \
+	# the releases 4.9.1 and 4.9.2 start the thread of the housekeeping service
+	# of the producer without the daemon flag, so the jvm of a client never
+	# ends; the release 4.9.3 fixed it, see apache/rocketmq#3923
+	client_jar="$(ls ${ROCKETMQ_HOME}/lib/rocketmq-client-*.jar 2>/dev/null | head -1 || true)"; \
+	factory="$(javap -p -c -classpath "${client_jar}" 'org.apache.rocketmq.client.impl.producer.DefaultMQProducerImpl$1' 2>/dev/null || true)"; \
+	if echo "${factory}" | grep -q 'RequestHouseKeepingService' && ! echo "${factory}" | grep -q 'setDaemon'; then \
+		echo "the housekeeping thread of the producer is not a daemon, it is replaced"; \
+		if [ "${JAVA_MAJOR}" -ge 9 ]; then javac_opt="--release 8"; else javac_opt="-source 8 -target 8 -nowarn"; fi; \
+		mkdir -p /tmp/patch-classes; \
+		javac ${javac_opt} -cp "${ROCKETMQ_HOME}/lib/*" -d /tmp/patch-classes '/tmp/patch/DefaultMQProducerImpl$1.java'; \
+		cd /tmp/patch-classes; \
+		jar uf "${client_jar}" 'org/apache/rocketmq/client/impl/producer/DefaultMQProducerImpl$1.class'; \
+		chown rocketmq:rocketmq "${client_jar}"; \
+		# the thread of the service has to be a daemon now
+		javap -p -c -classpath "${client_jar}" 'org.apache.rocketmq.client.impl.producer.DefaultMQProducerImpl$1' | grep -q 'setDaemon'; \
+	fi; \
+	rm -rf /tmp/patch /tmp/patch-classes
 
 WORKDIR ${ROCKETMQ_HOME}/bin
 ENTRYPOINT ["/docker-entrypoint.sh"]
