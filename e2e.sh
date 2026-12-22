@@ -63,7 +63,7 @@ dump_stack() {
     pid="$(docker exec "${name}" sh -c 'for f in /proc/[0-9]*/cmdline; do if tr "\0" " " < "$f" 2>/dev/null | grep -q "rocketmq.tools.command"; then echo "${f#/proc/}" | cut -d/ -f1; break; fi; done' 2>/dev/null | head -1 || true)"
     if [ -n "${pid}" ]; then
         echo "[e2e] ----- the threads of ${name} -----" >&2
-        docker exec "${name}" jstack "${pid}" >&2 2>&1 || true
+        docker exec "${name}" jstack "${pid}" 2>&1 | tr -d '\0' >&2 || true
     else
         echo "[e2e] ----- no client process found in ${name} -----" >&2
         docker exec "${name}" ps aux >&2 2>&1 || true
@@ -120,14 +120,14 @@ container_gone() {
 
 # the name server answers as soon as it prints the cluster list header
 namesrv_ready() {
-    CLIENT_OUT="$(admin clusterList -n "${NAMESRV}" 2>&1 || true)"
+    CLIENT_OUT="$(admin clusterList -n "${NAMESRV}" || true)"
     grep -qF "#Cluster Name" <<<"${CLIENT_OUT}"
 }
 
 # the broker shows up in the cluster list once it registered itself
 broker_ready() {
     local out
-    out="$(admin clusterList -n "${NAMESRV}" 2>&1 || true)"
+    out="$(admin clusterList -n "${NAMESRV}" || true)"
     grep -qF "${BROKER_NAME}" <<<"${out}"
 }
 
@@ -196,7 +196,7 @@ show_log "${BROKER_C}" 30
 if [ -n "${VERSION}" ]; then
     # the broker reports its version as V5_5_1
     expected="V${VERSION//./_}"
-    cluster_out="$(admin clusterList -n "${NAMESRV}" 2>&1 || true)"
+    cluster_out="$(admin clusterList -n "${NAMESRV}" || true)"
     if ! grep -qF "${expected}" <<<"${cluster_out}"; then
         echo "${cluster_out}"
         fail "the broker does not report the expected version ${expected}"
@@ -205,7 +205,7 @@ if [ -n "${VERSION}" ]; then
 fi
 
 log "creating the topic ${TOPIC}"
-topic_out="$(admin updateTopic -n "${NAMESRV}" -t "${TOPIC}" -c "${CLUSTER}" -r 8 2>&1 || true)"
+topic_out="$(admin updateTopic -n "${NAMESRV}" -t "${TOPIC}" -c "${CLUSTER}" -r 8 || true)"
 if ! grep -qF "success" <<<"${topic_out}"; then
     # not fatal, the broker creates the topic on demand when it is written to
     echo "${topic_out}"
@@ -213,7 +213,7 @@ if ! grep -qF "success" <<<"${topic_out}"; then
 fi
 
 log "sending a message to ${TOPIC}"
-send_out="$(admin sendMessage -n "${NAMESRV}" -t "${TOPIC}" -p "${BODY}" 2>&1 || true)"
+send_out="$(admin sendMessage -n "${NAMESRV}" -t "${TOPIC}" -p "${BODY}" || true)"
 if ! grep -qF "SEND_OK" <<<"${send_out}"; then
     echo "${send_out}"
     dump_state
@@ -225,7 +225,7 @@ log "the message was accepted by ${broker} queue ${queue}"
 
 log "consuming the message back"
 consume_out="$(admin consumeMessage -n "${NAMESRV}" -t "${TOPIC}" -g "${GROUP}" \
-    -b "${broker}" -i "${queue}" -o 0 -c 1 2>&1 || true)"
+    -b "${broker}" -i "${queue}" -o 0 -c 1 || true)"
 if ! grep -qF "${BODY}" <<<"${consume_out}"; then
     echo "${consume_out}"
     dump_state
