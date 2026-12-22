@@ -27,6 +27,7 @@ CLUSTER="DefaultCluster"
 TOPIC="RMQ_E2E_TOPIC_${ID}"
 GROUP="RMQ_E2E_GROUP_${ID}"
 BODY="rocketmq-e2e-${ID}"
+CLIENT_OUT=""
 
 # the distributed images ask for a 4G heap, the runner does not need that
 JAVA_OPTS="-Xms512m -Xmx512m -Xmn128m -XX:MaxDirectMemorySize=1g -XX:+IgnoreUnrecognizedVMOptions"
@@ -54,40 +55,25 @@ dump_state() {
     docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "${NAMESRV_C}" >&2 2>&1 || true
     echo "[e2e] ----- name server logs -----" >&2
     docker logs --tail 40 "${NAMESRV_C}" >&2 2>&1 || true
+    echo "[e2e] ----- client output -----" >&2
+    echo "${CLIENT_OUT}" >&2
     echo "[e2e] ----- broker state -----" >&2
     docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "${BROKER_C}" >&2 2>&1 || true
     echo "[e2e] ----- broker logs -----" >&2
     docker logs --tail 80 "${BROKER_C}" >&2 2>&1 || true
     echo "[e2e] ----- broker.conf -----" >&2
     docker exec "${BROKER_C}" tail -5 /opt/rocketmq/conf/broker.conf >&2 2>&1 || true
-    echo "[e2e] ----- cluster list -----" >&2
-    admin clusterList -n "${NAMESRV}" >&2 2>&1 || true
 }
 
 # the container died before it became ready
 container_gone() {
-    [ "$(docker inspect -f '{{.State.Running}}' "${BROKER_C}" 2>/dev/null || echo false)" != "true" ]
-}
-
-# wait until the given check succeeds, at most $2 seconds
-wait_for() {
-    local what="$1" timeout="$2" check="$3"
-    local deadline=$(( SECONDS + timeout ))
-    while [ "${SECONDS}" -lt "${deadline}" ]; do
-        if "${check}"; then
-            log "${what} is ready"
-            return 0
-        fi
-        sleep 3
-    done
-    fail "${what} was not ready after ${timeout}s"
+    [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false)" != "true" ]
 }
 
 # the name server answers as soon as it prints the cluster list header
 namesrv_ready() {
-    local out
-    out="$(admin clusterList -n "${NAMESRV}" 2>&1 || true)"
-    grep -qF "#Cluster Name" <<<"${out}"
+    CLIENT_OUT="$(admin clusterList -n "${NAMESRV}" 2>&1 || true)"
+    grep -qF "#Cluster Name" <<<"${CLIENT_OUT}"
 }
 
 # the broker shows up in the cluster list once it registered itself
@@ -105,7 +91,26 @@ docker run -d --name "${NAMESRV_C}" --network "${NET}" \
     -e JAVA_OPT_EXT="${JAVA_OPTS}" \
     "${IMAGE}" mqnamesrv >/dev/null
 
-wait_for "name server" 180 namesrv_ready
+# a name server that dies is not a name server that is slow to start
+deadline=$(( SECONDS + 180 ))
+started=0
+while [ "${SECONDS}" -lt "${deadline}" ]; do
+    if namesrv_ready; then
+        started=1
+        break
+    fi
+    if container_gone "${NAMESRV_C}"; then
+        dump_state
+        fail "the name server container stopped before it answered"
+    fi
+    sleep 3
+done
+if [ "${started}" -ne 1 ]; then
+    dump_state
+    fail "the name server did not answer within 180s"
+fi
+log "name server is ready"
+
 
 log "starting the broker"
 # the broker only reads a configuration file when it is told to, so the name
@@ -118,21 +123,23 @@ docker run -d --name "${BROKER_C}" --network "${NET}" \
 
 # a broker that dies is not a broker that is slow to start
 deadline=$(( SECONDS + 240 ))
+registered=0
 while [ "${SECONDS}" -lt "${deadline}" ]; do
     if broker_ready; then
-        log "broker is ready"
+        registered=1
         break
     fi
-    if container_gone; then
+    if container_gone "${BROKER_C}"; then
         dump_state
         fail "the broker container stopped before it registered itself"
     fi
     sleep 3
 done
-if ! broker_ready; then
+if [ "${registered}" -ne 1 ]; then
     dump_state
     fail "the broker did not register itself within 240s"
 fi
+log "broker is ready"
 
 if [ -n "${VERSION}" ]; then
     # the broker reports its version as V5_5_1
