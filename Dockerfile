@@ -124,7 +124,16 @@ RUN set -eux; \
 	chown -R rocketmq:rocketmq ${ROCKETMQ_HOME}; \
 	chown -R rocketmq:rocketmq /home/rocketmq
 
-RUN \
+RUN set -eux; \
+	JAVA_BIN="$(command -v java || true)"; \
+	if [ -z "${JAVA_BIN}" ] && [ -n "${JAVA_HOME:-}" ]; then JAVA_BIN="${JAVA_HOME}/bin/java"; fi; \
+	JAVA_MAJOR="$(${JAVA_BIN} -version 2>&1 | head -1 | cut -d'"' -f2 | sed 's/^1\.//' | cut -d'.' -f1)"; \
+	echo "the base image runs java ${JAVA_MAJOR}"; \
+	if [ -n "${JAVA_MAJOR}" ] && [ "${JAVA_MAJOR}" -ge 9 ]; then \
+		# java 9 and later refuse to start when the ext.dirs property is set,
+		# and the releases before 4.9.3 set it without asking
+		sed -i 's/ -Djava.ext.dirs=[^ "]*//g' ${ROCKETMQ_HOME}/bin/runserver.sh ${ROCKETMQ_HOME}/bin/runbroker.sh ${ROCKETMQ_HOME}/bin/tools.sh; \
+	fi; \
 	sed -i '/-server -Xms/d' ${ROCKETMQ_HOME}/bin/runserver.sh; \
 	sed -i "s@\$JAVA \${JAVA_OPT}@exec \$JAVA \${JAVA_OPT}@g" ${ROCKETMQ_HOME}/bin/runserver.sh; \
 	sed -i "s@\"\$JAVA\" \${JAVA_OPT}@exec \"\$JAVA\" \${JAVA_OPT}@g" ${ROCKETMQ_HOME}/bin/runserver.sh; \
