@@ -124,45 +124,11 @@ RUN set -eux; \
 	chown -R rocketmq:rocketmq ${ROCKETMQ_HOME}; \
 	chown -R rocketmq:rocketmq /home/rocketmq
 
-RUN set -eux; \
-	JAVA_BIN="$(command -v java || true)"; \
-	if [ -z "${JAVA_BIN}" ] && [ -n "${JAVA_HOME:-}" ]; then JAVA_BIN="${JAVA_HOME}/bin/java"; fi; \
-	JAVA_MAJOR="$(${JAVA_BIN} -version 2>&1 | head -1 | cut -d'"' -f2 | sed 's/^1\.//' | cut -d'.' -f1)"; \
-	echo "the base image runs java ${JAVA_MAJOR}"; \
-	if [ -n "${JAVA_MAJOR}" ] && [ "${JAVA_MAJOR}" -ge 9 ]; then \
-		# the jvm options of java 8 are unknown to java 9 and later, and the
-		# start scripts of the older releases carry them unconditionally while
-		# the newer ones still offer them in their java 8 branch; the options
-		# are taken out of the command line instead of the whole line being
-		# dropped, so that the version check around them keeps working
-		for script in runserver.sh runbroker.sh tools.sh; do \
-			sed -i \
-				-e 's/ -verbose:gc//g' \
-				-e 's/ -Xloggc:[^ "]*//g' \
-				-e 's/ -XX:+PrintGCDetails//g' \
-				-e 's/ -XX:+PrintGCDateStamps//g' \
-				-e 's/ -XX:+PrintGCApplicationStoppedTime//g' \
-				-e 's/ -XX:+PrintAdaptiveSizePolicy//g' \
-				-e 's/ -XX:+UseGCLogFileRotation//g' \
-				-e 's/ -XX:NumberOfGCLogFiles=[^ "]*//g' \
-				-e 's/ -XX:GCLogFileSize=[^ "]*//g' \
-				-e 's/ -XX:+UseConcMarkSweepGC//g' \
-				-e 's/ -XX:+UseCMSCompactAtFullCollection//g' \
-				-e 's/ -XX:CMSInitiatingOccupancyFraction=[^ "]*//g' \
-				-e 's/ -XX:+CMSParallelRemarkEnabled//g' \
-				-e 's/ -XX:+CMSClassUnloadingEnabled//g' \
-				-e 's/ -XX:-UseParNewGC//g' \
-				-e 's/ -XX:-UseBiasedLocking//g' \
-				-e 's/ -Djava.ext.dirs=[^ "]*//g' \
-				-e 's@^JAVA_OPT="${JAVA_OPT} -cp ${CLASSPATH}"@JAVA_OPT="${JAVA_OPT} -XX:+IgnoreUnrecognizedVMOptions"\nJAVA_OPT="${JAVA_OPT} -cp ${CLASSPATH}"@' \
-				${ROCKETMQ_HOME}/bin/$script; \
-		done; \
-	fi; \
-	# the heap of the servers is left to the caller, the client keeps its own
-	sed -i -e 's/ -server//g' -e 's/ -Xms[^ "]*//g' -e 's/ -Xmx[^ "]*//g' -e 's/ -Xmn[^ "]*//g' ${ROCKETMQ_HOME}/bin/runserver.sh; \
-	sed -i -e 's/ -server//g' -e 's/ -Xms[^ "]*//g' -e 's/ -Xmx[^ "]*//g' -e 's/ -Xmn[^ "]*//g' -e 's/ -XX:MaxDirectMemorySize=[^ "]*//g' ${ROCKETMQ_HOME}/bin/runbroker.sh; \
+RUN \
+	sed -i '/-server -Xms/d' ${ROCKETMQ_HOME}/bin/runserver.sh; \
 	sed -i "s@\$JAVA \${JAVA_OPT}@exec \$JAVA \${JAVA_OPT}@g" ${ROCKETMQ_HOME}/bin/runserver.sh; \
 	sed -i "s@\"\$JAVA\" \${JAVA_OPT}@exec \"\$JAVA\" \${JAVA_OPT}@g" ${ROCKETMQ_HOME}/bin/runserver.sh; \
+	sed -i '/-server -Xms/d;/-XX:MaxDirectMemorySize=/d' ${ROCKETMQ_HOME}/bin/runbroker.sh; \
 	sed -i '/^numactl --interleave/,$d' ${ROCKETMQ_HOME}/bin/runbroker.sh; \
 	sed -i '$aexec \$JAVA \${JAVA_OPT} \$@' ${ROCKETMQ_HOME}/bin/runbroker.sh; \
 	sed -i "s@sh \${ROCKETMQ_HOME}@exec \${ROCKETMQ_HOME}@g" ${ROCKETMQ_HOME}/bin/mqbroker; \

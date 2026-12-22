@@ -31,6 +31,11 @@ CLIENT_OUT=""
 
 # the distributed images ask for a 4G heap, the runner does not need that
 JAVA_OPTS="-Xms512m -Xmx512m -Xmn128m -XX:MaxDirectMemorySize=1g -XX:+IgnoreUnrecognizedVMOptions"
+# the jvm options of java 8 are unknown to java 9 and later, so the jvm is
+# asked to ignore the ones it does not know; the tool options are read before
+# the ones of the command line, so they also reach the client, which does not
+# read JAVA_OPT_EXT
+TOOL_OPTS="-XX:+IgnoreUnrecognizedVMOptions"
 
 log() { echo "[e2e] $*"; }
 fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
@@ -46,7 +51,8 @@ trap cleanup EXIT
 
 # run the mqadmin client from the image under test
 admin() {
-    timeout 180 docker run --rm --label "e2e=${ID}" --network "${NET}" "${IMAGE}" mqadmin "$@"
+    timeout 180 docker run --rm --label "e2e=${ID}" --network "${NET}" \
+        -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" "${IMAGE}" mqadmin "$@"
 }
 
 # everything the containers said, so that a failure explains itself
@@ -89,6 +95,7 @@ docker network create "${NET}" >/dev/null
 log "starting the name server"
 docker run -d --name "${NAMESRV_C}" --network "${NET}" \
     -e JAVA_OPT_EXT="${JAVA_OPTS}" \
+    -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" \
     "${IMAGE}" mqnamesrv >/dev/null
 
 # a name server that dies is not a name server that is slow to start
@@ -118,6 +125,7 @@ log "starting the broker"
 docker run -d --name "${BROKER_C}" --network "${NET}" \
     -e NAMESRV_ADDR="${NAMESRV}" \
     -e JAVA_OPT_EXT="${JAVA_OPTS}" \
+    -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" \
     "${IMAGE}" \
     sh -c 'printf "namesrvAddr=%s\n" "${NAMESRV_ADDR}" >> "${ROCKETMQ_HOME}/conf/broker.conf" && exec mqbroker -c "${ROCKETMQ_HOME}/conf/broker.conf"' >/dev/null
 
