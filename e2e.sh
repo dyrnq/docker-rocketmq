@@ -51,8 +51,14 @@ trap cleanup EXIT
 
 # run the mqadmin client from the image under test
 admin() {
-    timeout 180 docker run --rm --label "e2e=${ID}" --network "${NET}" \
-        -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" "${IMAGE}" mqadmin "$@"
+    # the output goes into a file and not into a pipe, because a client that
+    # hangs would keep the pipe open and the wait would never end
+    local out
+    out="$(mktemp)"
+    timeout --kill-after=15 180 docker run --rm --label "e2e=${ID}" --network "${NET}" \
+        -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" "${IMAGE}" mqadmin "$@" > "${out}" 2>&1 || true
+    cat "${out}"
+    rm -f "${out}"
 }
 
 # everything the containers said, so that a failure explains itself
