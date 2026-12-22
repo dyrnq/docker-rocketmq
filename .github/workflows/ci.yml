@@ -15,6 +15,7 @@ jobs:
           - "dyrnq/openjdk8:jdk8u512-b09-debian"
           - "eclipse-temurin:8u512-b09-jdk-noble"
           - "eclipse-temurin:21.0.13_9-jdk-noble"
+          - "eclipse-temurin:25.0.5_8-jdk-noble"
           vers:
           - "4.8.0"
           - "4.9.0"

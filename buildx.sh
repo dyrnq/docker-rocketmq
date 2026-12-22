@@ -77,6 +77,9 @@ elif [[ "${base_image}" =~ "eclipse-temurin:8u" ]]; then
 elif [[ "${base_image}" =~ "eclipse-temurin:21" ]]; then
     latest_tag="${latest_tag} --tag $repo/$image_name:${version}-jdk21-noble"
     latest_tag="${latest_tag} --tag $repo/$image_name:${version}-jdk21"
+elif [[ "${base_image}" =~ "eclipse-temurin:25" ]]; then
+    latest_tag="${latest_tag} --tag $repo/$image_name:${version}-jdk25-noble"
+    latest_tag="${latest_tag} --tag $repo/$image_name:${version}-jdk25"
 fi
 
 if [ -n "${tag}" ]; then
