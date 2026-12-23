@@ -16,6 +16,7 @@ docker pull dyrnq/rocketmq:5.5.1-jdk25      # jdk 25
 - [Image tags](#image-tags)
 - [Quick start](#quick-start)
 - [Runtime environment variables](#runtime-environment-variables)
+- [Logs](#logs)
 - [Three things to know](#three-things-to-know)
   - [1. The broker of the releases before 5.3.2 does not start on jdk 15+ by default](#1-the-broker-of-the-releases-before-532-does-not-start-on-jdk-15-by-default)
   - [2. The gc log goes to /dev/shm, which is 64MB in a container by default](#2-the-gc-log-goes-to-devshm-which-is-64mb-in-a-container-by-default)
@@ -35,6 +36,7 @@ docker pull dyrnq/rocketmq:5.5.1-jdk25      # jdk 25
 * `ROCKETMQ_HOME=/opt/rocketmq`
 * works on jdk 8, 21 and 25: the changes the old releases need on jdk 9+ are applied while the image is built
 * the client of 4.9.1 and 4.9.2 never ending (upstream bug apache/rocketmq#3923) is fixed in the image
+* the logs can be put on stdout by mounting a configuration, see [logs](#logs)
 
 ## Image tags
 
@@ -102,6 +104,56 @@ docker run -d --name rmqbroker --network rmq \
 | `JAVA_TOOL_OPTIONS` | empty | read by the jvm itself, **the broker and the clients both get it** |
 
 The difference matters: `runbroker.sh` and `runserver.sh` honour `JAVA_OPT_EXT`, but `tools.sh` (the `mqadmin` clients) does not, so the clients need `JAVA_TOOL_OPTIONS` to receive jvm options.
+
+## Logs
+
+**The logs of RocketMQ do not go to stdout.** The logback configuration of every release defines a `STDOUT` appender, but no logger uses it: the loggers of RocketMQ have `additivity="false"` and hang on their own file appenders, so a container says nothing but the line the startup class prints with `System.out`.
+
+```
+$ docker logs rmqnamesrv
+The Name Server boot success. serializeType=JSON, address 0.0.0.0:9876
+```
+
+The logs are in the files of the container:
+
+```bash
+docker exec rmqbroker tail -f /home/rocketmq/logs/rocketmqlogs/broker.log
+```
+
+Mounting a configuration that uses the `STDOUT` appender puts the logs on stdout as well, **the file logs stay where they are**. `logback-console.sh` of this repository does that to a configuration of a release:
+
+```bash
+# take the configuration out of the image and put the console on it
+docker run --rm --entrypoint sh dyrnq/rocketmq:5.5.1 \
+    -c 'cat $ROCKETMQ_HOME/conf/rmq.namesrv.logback.xml' > namesrv.xml
+./logback-console.sh namesrv.xml > namesrv-console.xml
+
+# and mount it over the one of the container
+docker run -d --name rmqnamesrv --network rmq \
+    -v $PWD/namesrv-console.xml:/opt/rocketmq/conf/rmq.namesrv.logback.xml:ro \
+    dyrnq/rocketmq:5.5.1 mqnamesrv
+
+$ docker logs rmqnamesrv
+2026-12-23 10:17:08 INFO main - rocketmqHome=/opt/rocketmq
+2026-12-23 10:17:08 INFO main - kvConfigPath=/home/rocketmq/namesrv/kvConfig.json
+...
+```
+
+The name of the configuration depends on the release:
+
+| Release | Name server | Broker |
+| --- | --- | --- |
+| 4.x and 5.0.0 | `conf/logback_namesrv.xml` | `conf/logback_broker.xml` |
+| 5.1.0 and later | `conf/rmq.namesrv.logback.xml` | `conf/rmq.broker.logback.xml` |
+
+Two things about it:
+
+* **the console appender goes on the loggers, not only on the root logger.** Every logger of RocketMQ has `additivity="false"`, so a console appender that only the root logger uses never sees a line.
+* **the appenders are not touched.** An `AsyncAppender` takes one appender only, a second one is ignored with a warning, and that warning makes logback print its whole configuration status to stdout. The console appender is therefore attached to the loggers, where more than one is allowed.
+
+The clients (`mqadmin`) are a special case: the configuration of the 5.x releases has no `STDOUT` appender, it logs to the console with `CustomConsoleAppender` already, so `logback-console.sh` leaves it alone.
+
+The time zone of the log lines is not the time zone of the container: the pattern of the file logs is written as `GMT+8` and the one of the console of the releases from 5.0.0 on as well, so they always show the time of China. The console of the 4.x releases follows the `TZ` of the container, but its colons are escaped (`02\:37\:02`).
 
 ## Three things to know
 
@@ -232,11 +284,14 @@ The two workflows have different jobs:
 
 It checks that the name server answers, that the broker registered itself, that the broker reports the expected version, that the message was accepted (`SEND_OK`), that the message comes back unchanged, and that **every client container ends on its own** (the client of 4.9.1 and 4.9.2 that never ended was caught by exactly that assertion).
 
+It checks one more thing at the end: a name server that runs with a mounted logback configuration writes its logs to stdout **and** still writes the file logs (see [logs](#logs)).
+
 ## Known issues
 
 * **the client of 4.9.1 and 4.9.2 never ends**, upstream bug apache/rocketmq#3923, fixed in 4.9.3. The images of those two releases replace `DefaultMQProducerImpl$1` (the thread factory of the housekeeping service) inside the client jar with one that marks the thread as a daemon, so `mqadmin` ends after it printed its result. **Use 4.9.3 or later if you can.**
 * **the gc log of 4.8.0 and 4.9.0 on jdk 21 and later is less detailed than the one of 4.9.3 and later** (see [thing 1](#1-the-broker-of-the-releases-before-532-does-not-start-on-jdk-15-by-default)).
 * **`/dev/shm` runs out of space** (see [thing 2](#2-the-gc-log-goes-to-devshm-which-is-64mb-in-a-container-by-default)).
+* **`docker logs` is empty**, the logs of the broker and the name server are in the files of the container, see [logs](#logs).
 
 ## References
 
