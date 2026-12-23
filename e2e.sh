@@ -21,7 +21,10 @@ ID="$$"
 NET="rmq-e2e-net-${ID}"
 NAMESRV_C="rmq-e2e-namesrv-${ID}"
 BROKER_C="rmq-e2e-broker-${ID}"
+CONSOLE_C="rmq-e2e-console-${ID}"
 NAMESRV="${NAMESRV_C}:9876"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK="$(mktemp -d)"
 BROKER_NAME="broker-a"
 CLUSTER="DefaultCluster"
 TOPIC="RMQ_E2E_TOPIC_${ID}"
@@ -42,9 +45,10 @@ fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
 
 cleanup() {
     rc=$?
-    docker rm -f "${BROKER_C}" "${NAMESRV_C}" >/dev/null 2>&1 || true
+    docker rm -f "${BROKER_C}" "${NAMESRV_C}" "${CONSOLE_C}" >/dev/null 2>&1 || true
     docker ps -aq --filter "label=e2e=${ID}" | xargs -r docker rm -f >/dev/null 2>&1 || true
     docker network rm "${NET}" >/dev/null 2>&1 || true
+    rm -rf "${WORK}"
     exit "${rc}"
 }
 trap cleanup EXIT
@@ -116,6 +120,13 @@ dump_state() {
     docker logs --tail 80 "${BROKER_C}" >&2 2>&1 || true
     echo "[e2e] ----- broker.conf -----" >&2
     docker exec "${BROKER_C}" tail -5 /opt/rocketmq/conf/broker.conf >&2 2>&1 || true
+}
+
+# the state of the name server that runs with the console configuration
+dump_console() {
+    echo "[e2e] ----- name server with the console configuration -----" >&2
+    docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "${CONSOLE_C}" >&2 2>&1 || true
+    docker logs --tail 20 "${CONSOLE_C}" >&2 2>&1 || true
 }
 
 # the container died before it became ready
@@ -238,4 +249,73 @@ if ! grep -qF "${BODY}" <<<"${consume_out}"; then
 fi
 
 log "the body came back: ${BODY}"
+
+# The logs of RocketMQ do not go to stdout: the logback configuration of the
+# releases defines a STDOUT appender that no logger uses. Mounting a
+# configuration that uses it puts the logs on stdout, and the file logs are
+# still written. This is checked here, because it is the way to see what a
+# container is doing without going into it.
+log "checking that the logs can be put on stdout"
+
+# the name of the configuration depends on the release, so the image is asked
+info="$(docker run --rm --entrypoint sh "${IMAGE}" -c \
+    'echo "${ROCKETMQ_HOME}"; ls "${ROCKETMQ_HOME}/conf/"' 2>/dev/null || true)"
+rocketmq_home="$(head -1 <<<"${info}")"
+conf_name="$(tail -n +2 <<<"${info}" | tr -s '[:space:]' '\n' \
+    | grep -i logback | grep -i namesrv | head -1 || true)"
+if [ -z "${rocketmq_home}" ] || [ -z "${conf_name}" ]; then
+    dump_state
+    fail "the image has no logback configuration for the name server"
+fi
+log "the logback configuration of the name server is ${conf_name}"
+
+docker run --rm --entrypoint sh "${IMAGE}" -c \
+    "cat \"${rocketmq_home}/conf/${conf_name}\"" > "${WORK}/${conf_name}"
+if [ ! -s "${WORK}/${conf_name}" ]; then
+    fail "the logback configuration of the image is empty"
+fi
+"${SCRIPT_DIR}/logback-console.sh" "${WORK}/${conf_name}" "${WORK}/${conf_name}.console"
+
+docker run -d --name "${CONSOLE_C}" --label "e2e=${ID}" --network "${NET}" \
+    -e JAVA_OPT_EXT="${JAVA_OPTS}" \
+    -e JAVA_TOOL_OPTIONS="${TOOL_OPTS}" \
+    -v "${WORK}/${conf_name}.console:${rocketmq_home}/conf/${conf_name}:ro" \
+    "${IMAGE}" mqnamesrv >/dev/null
+
+# the name server writes its configuration when it starts, so the logs are on
+# stdout a moment later
+deadline=$(( SECONDS + 120 ))
+on_stdout=0
+while [ "${SECONDS}" -lt "${deadline}" ]; do
+    if docker logs "${CONSOLE_C}" 2>&1 | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2} '; then
+        on_stdout=1
+        break
+    fi
+    if container_gone "${CONSOLE_C}"; then
+        dump_state
+        dump_console
+        fail "the name server with the console configuration stopped before it logged"
+    fi
+    sleep 3
+done
+if [ "${on_stdout}" -ne 1 ]; then
+    dump_console
+    fail "the logs did not reach stdout"
+fi
+log "the logs are on stdout"
+show_log "${CONSOLE_C}" 5
+
+# the file logs are not lost by that
+file_log=""
+for path in /home/rocketmq/logs/rocketmqlogs/namesrv.log /root/logs/rocketmqlogs/namesrv.log; do
+    if docker exec "${CONSOLE_C}" test -s "${path}" 2>/dev/null; then
+        file_log="${path}"
+        break
+    fi
+done
+if [ -z "${file_log}" ]; then
+    fail "the file log of the name server is missing"
+fi
+log "the file logs are still written: ${file_log}"
+
 log "E2E PASSED"
