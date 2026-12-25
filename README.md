@@ -16,6 +16,7 @@ docker pull dyrnq/rocketmq:5.5.1-jdk25      # jdk 25
 - [Image tags](#image-tags)
 - [Quick start](#quick-start)
 - [Runtime environment variables](#runtime-environment-variables)
+  - [`JAVA_TOOL_OPTIONS` breaks the broker of a jdk 8 image](#java_tool_options-breaks-the-broker-of-a-jdk-8-image)
 - [Logs](#logs)
 - [Three things to know](#three-things-to-know)
   - [1. The broker of the releases before 5.3.2 does not start on jdk 15+ by default](#1-the-broker-of-the-releases-before-532-does-not-start-on-jdk-15-by-default)
@@ -100,10 +101,34 @@ docker run -d --name rmqbroker --network rmq \
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `TZ` | `Asia/Shanghai` | the time zone |
-| `JAVA_OPT_EXT` | empty | appended to the jvm options of the broker and the name server, **the heap size goes here** |
-| `JAVA_TOOL_OPTIONS` | empty | read by the jvm itself, **the broker and the clients both get it** |
+| `JAVA_OPT_EXT` | empty | appended to the jvm options of the broker and the name server, **the heap size and the jvm flags go here** |
+| `JAVA_TOOL_OPTIONS` | empty | read by the jvm itself, **the clients get it**, the broker and the name server get it too |
 
 The difference matters: `runbroker.sh` and `runserver.sh` honour `JAVA_OPT_EXT`, but `tools.sh` (the `mqadmin` clients) does not, so the clients need `JAVA_TOOL_OPTIONS` to receive jvm options.
+
+### `JAVA_TOOL_OPTIONS` breaks the broker of a jdk 8 image
+
+Two facts, both easy to check:
+
+* the jvm reads `JAVA_TOOL_OPTIONS` itself and says so **before** the version line:
+  ```
+  $ JAVA_TOOL_OPTIONS=-Xmx512m java -version
+  Picked up JAVA_TOOL_OPTIONS: -Xmx512m
+  openjdk version "1.8.0_442"
+  ```
+* the `runbroker.sh` of the releases from 4.9.3 on reads the jdk version from the **first line** of `java -version` — it gets the warning instead of a number, the comparison fails and the script takes its jdk 9 branch, which passes `-Xlog:gc*:file=...` to a jvm that has never heard of it:
+  ```
+  Unrecognized option: -Xlog:gc*:file=/dev/shm/rmq_srv_gc_%p_%t.log:time,tags:filecount=5,filesize=30M
+  Error: Could not create the Java Virtual Machine.
+  ```
+
+The broker does not start. The name server does — its `runserver.sh` reads the version out of the whole output and is not affected.
+
+**Put the jvm flags of the broker into `JAVA_OPT_EXT`, not into `JAVA_TOOL_OPTIONS`.** `JAVA_OPT_EXT` ends up on the command line, and that is where the jdk 8 launcher honours `-XX:+IgnoreUnrecognizedVMOptions` — the copy in `JAVA_TOOL_OPTIONS` is ignored by it. The version detection does not read the command line either, so `JAVA_OPT_EXT` cannot break it.
+
+`JAVA_TOOL_OPTIONS` is for the clients: `tools.sh` does not read `JAVA_OPT_EXT`, so the `mqadmin` needs `JAVA_TOOL_OPTIONS` to get any jvm option at all.
+
+The same warning is printed for `_JAVA_OPTIONS`, so a variable of that name in the environment breaks the broker of a jdk 8 image in the same way; `JDK_JAVA_OPTIONS` is unknown to jdk 8 and cannot do this.
 
 ## Logs
 
@@ -174,16 +199,17 @@ Upstream ships `-XX:+IgnoreUnrecognizedVMOptions` with the releases from **5.3.2
 | 4.9.1 - 5.3.1 | no, it needs `-XX:+IgnoreUnrecognizedVMOptions` | yes |
 | 5.3.2 - 5.5.1 | yes, the release ships the option itself | yes |
 
-When you run a 4.x or a 5.0 - 5.3.1 release on a jdk 21 / 25 image, **pass the option yourself**:
+When you run a 4.x or a 5.0 - 5.3.1 release on a jdk 21 / 25 image, **pass the option yourself** — into `JAVA_OPT_EXT`, which ends up on the command line of the jvm:
 
 ```bash
 docker run -d --name rmqbroker --network rmq \
-  -e JAVA_OPT_EXT="-Xms4g -Xmx4g" \
-  -e JAVA_TOOL_OPTIONS="-XX:+IgnoreUnrecognizedVMOptions" \
+  -e JAVA_OPT_EXT="-Xms4g -Xmx4g -XX:+IgnoreUnrecognizedVMOptions" \
   dyrnq/rocketmq:4.9.8-jdk21 mqbroker -n rmqnamesrv:9876
 ```
 
 (The jdk 8 images have no problem here, `-XX:-UseBiasedLocking` is a known option on jdk 8.)
+
+`JAVA_TOOL_OPTIONS` would give the jvm the same flag, but on a jdk 8 image it breaks the version detection of the broker — see [`JAVA_TOOL_OPTIONS` breaks the broker of a jdk 8 image](#java_tool_options-breaks-the-broker-of-a-jdk-8-image).
 
 The broker scripts of 4.8.0 and 4.9.0 also lack the jdk dependent branch for the gc log options. With the option above `-Xloggc:` degrades to `-Xlog:gc:` and `-XX:+PrintGCDetails` and friends are ignored, so **the gc log is less detailed than it is from 4.9.3 on**. Use 4.9.3 or later, or add `-Xlog:gc*:file=...` to `JAVA_OPT_EXT` yourself.
 
@@ -248,7 +274,7 @@ Recommendations:
 | --- | --- |
 | a new deployment | `5.5.1-jdk21` or `5.5.1-jdk25` |
 | an old release and no fuss | `4.9.8` (the jdk 8 line, no extra environment variable needed) |
-| a 4.x release on a new jdk | `4.9.8-jdk21`, **with `JAVA_TOOL_OPTIONS=-XX:+IgnoreUnrecognizedVMOptions`** |
+| a 4.x release on a new jdk | `4.9.8-jdk21`, **with `JAVA_OPT_EXT=-XX:+IgnoreUnrecognizedVMOptions`** |
 
 ## Build and release
 
